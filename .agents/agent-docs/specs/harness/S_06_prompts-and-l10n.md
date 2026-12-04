@@ -18,8 +18,8 @@ author_email: yangzequ1@huawei.com
 |---|---|
 | 类型 | spec |
 | 关联模块 | `openjiuwen/harness/prompts/`（67 文件） |
-| 最近一次修订日期 | 2026-08-23 |
-| 关联 feature | N/A |
+| 最近一次修订日期 | 2026-11-30 |
+| 关联 feature | [F_26 Prompt Attachment Agent Loop 事件接入](../features/F_26_prompt-attachment-event-agent-loop.md) |
 
 ## 范围 / 边界
 
@@ -57,9 +57,10 @@ report。`prompts/` 67 文件是 DeepAgent 的"输入面"，只定义契约，�
    compression_recall / external_memory / context / offload / reload）。
    新增 section = 新模块 + 注册进 builder。
 5. **附件机制契约**：`PromptAttachment`（pydantic）是附件单元；`PromptAttachmentKind` 区分类型；
+   `origin` 默认是 `{ "kind": "engine" }`，可显式提供 hook/plugin 的产生事件；
    `PromptAttachmentManager.bind_context(ctx)` 返回 `PromptAttachmentContextWriter`，按 session
    + section 落库 `add_section` / `clear_section`；`hash_rendered` / `hash_prompt_attachment`
-   是内容指纹（sha256）。
+   是内容指纹（sha256），且 `origin` 不参与 attachment 状态 hash。
 6. **清洗唯一**：`sanitize_path(path)` 清洗路径字符串；`sanitize_user_content(content, max_len=2000)`
    截断用户内容。任何透传给 LLM 的用户内容必须先过这两道。
 7. **`prompts/__init__.py` 的 `__all__` 是契约**；`from openjiuwen.harness.prompts import sections`
@@ -99,6 +100,10 @@ class PromptAttachmentContextWriter:
     async def clear_section(self, section: str) -> int
 ```
 
+`add_section()` 与两个 context writer 写入方法接受可选 `origin`；不传时保持 engine
+默认值。`PromptAttachmentManager` 可选接收 live `ExtensionEventBus`，但 bus 不是
+`PromptAttachment`、`DeepAgentConfig` 或 `DeepAgentSpec` 的序列化字段。
+
 错误 / 返回语义：
 
 - `resolve_language` 未知语言 → 回退 `DEFAULT_LANGUAGE`（不抛）。
@@ -117,6 +122,15 @@ class PromptAttachmentContextWriter:
 | `language` | 语言标签 |
 | priority / order | 装配顺序（builder 侧） |
 
+### PromptAttachment（事件相关字段）
+
+| 字段 | 语义 |
+|---|---|
+| `kind` | attachment 类型，事件输入映射到 `type` |
+| `content` | attachment 原文，事件输入映射到 `text` |
+| `origin` | 产生通道：`engine`，或带上游事件名的 `hook` / `plugin`；默认 engine |
+| `metadata` / `source` / `section` / `priority` / `content_kind` | 作为事件 `detail` 快照；不改变原有 renderer 语义 |
+
 ### prompt 附件生命周期
 
 | 阶段 | 组件 | 说明 |
@@ -127,6 +141,18 @@ class PromptAttachmentContextWriter:
 | 读取 | `get_by_id` / `update_by_id` | 单附件读/改 |
 | 注入 | `PromptAttachmentContextWriter` | 绑定 ctx 后直接写 section |
 
+### prompt.attachment Agent Loop 阶段
+
+`sync_to_context()` 在原始 snapshot/delta changed 集合确定后、renderer 和
+`context.add_messages()` 之前，为每个候选异步触发一次 `prompt.attachment`。有 bus 时批内
+并发、收集结果保持原候选顺序；没有 bus 时直接走旧路径，不创建事件任务。事件输入是
+独立只读 DTO，handler 可改写 `text`，返回 `text=None` 时省略本次渲染片段。
+
+事件改写后的文本写入本次 history `UserMessage`，但 history metadata 中的 state 仍按原始
+attachment 内容计算，因此改写不会制造新的 delta。异常 attachment 回退原文，取消继续向
+调用方传播；只有整批事件完成后才写入 history。没有用户或内置 handler 时由 CORE 原样
+透传，现有 attachment 内容、排序、framing、截断和 provider role projection 不变。
+
 ## 与其它 spec 的关系
 
 - 工具描述模板归属 `prompts/tools/` —— `S_05`；本节只锚定装配机制。
@@ -134,3 +160,11 @@ class PromptAttachmentContextWriter:
 - `resolve_language` 在 `factory.py` / `extension_resolver` 中消费 —— `S_01` / `S_13`。
 - session 工具 section（`session_tools.py`）与 `SessionToolkit` 配套 —— `S_05`。
 - 附件按 session 落库的 session 语义 —— `S_02`。
+
+## 共享英文规则的原地维护
+
+安全、工具发现、协作和上下文恢复等英文规则直接维护在原 section 模块；不存在额外的 brief 配置、构造开关或替换 Rail。已有 FULL / MINIMAL / NONE 仍只负责原来的 section 装配范围。各共享消费者采用同一套英文规则；除 Todo 规则随接口迁移外，中文规则和动态路径、目录更新、宿主 extension_content 及 section 的优先级保持原契约。
+
+工具描述由原 metadata provider 生成；模型视图不再维护第二套描述。调用方依旧通过语言参数选择中英文。首次目录和后续 snapshot / delta 均保留工具用途与限制，更新及卸载语义不变。
+
+Todo 的中英文规则均使用 todo_write，并从运行时 todo_snapshot 读取当前状态。输入、冲突及迁移约束统一见 [S_05 工具契约](S_05_tools-contract.md)，此处不重复维护。

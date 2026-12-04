@@ -97,6 +97,10 @@ Pass `COMMITS=N` to check recent commits instead.
 **编码开发必须使用 jw-coding-flow**：凡是实现特性、修复缺陷、重构或补写测试等改动代码的任务，动手前先读取
 `.agents/skills/jw-coding-flow/SKILL.md`，按其阶段路由与强制要求选择 jw-design / jw-dev 等阶段 skill，不得跳过直接改代码。
 
+开发或检视 Symphony 相关改动前，必须先读 [Symphony 模块 AGENTS.md](openjiuwen/symphony/AGENTS.md)。
+适用范围包括 `openjiuwen/symphony/`、`tests/unit_tests/symphony/`、`scripts/export_symphony_config.py`，
+以及目录外调用方中影响 Symphony 行为的改动。
+
 实际资产位于 `.agents/agent-docs/` 的 `designs/`、`specs/`、`features/`、`bugfix/`。
 新 design 使用 `D-YYYYMMDD-HHMM-<slug>`；feature / bugfix 使用 `F_` / `B_` 加 `YYYYMMDD_HHMM` 和主题。时间均采用 Asia/Singapore，
 精确到分钟；历史编号不调整，spec 沿用原命名规则。具体位置与交接规则见对应 skill。
@@ -104,6 +108,8 @@ Pass `COMMITS=N` to check recent commits instead.
 
 
 ## D / F / B / S 文档约定
+
+本节的元数据、注册、迁移及 `sync_documents.py` 写作同步要求仅适用于 M/D/F/S/B/P 受管文档资产。技能、模板及 workflow/rule 文件自身按普通文档维护，不因使用 Markdown 而触发资产命名、取号、关联登记、生命周期、迁移、原文归档或写入同步。同一任务另行修改受管资产时，仅对这些资产执行对应治理；按实际范围核对文档、引用及适用示例，修改文档校验脚本或文档测试时执行获准的相关回归。来源证据见 [C9 边界澄清记录](.agents/agent-docs/history/document-governance/source-c9-document-governance-boundaries.md#agents)。
 
 文档根目录为 `.agents/agent-docs/`；元数据、作者与索引规则见 `.agents/skills/jw-design/references/document-metadata.md`。
 

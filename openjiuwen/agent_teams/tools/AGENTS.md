@@ -44,9 +44,9 @@ SQLite 同一时刻只允许一个写者（数据库级锁）。DB 层围绕 SQL
   （也被 DDL helper 用到）；`read_engine` / `read_session_local` 是读者池。
 - **`DbSessions`（`database/engine.py`）** —— 四个 DAO 共享的一个 provider，
   暴露分别绑定到读者 / 写者工厂的 `read()` / `write()` async-context 访问器。
-  `write()` 持有一把进程级 `asyncio.Lock`；`read()` 不持锁。这正是多成员负载下
-  阻止 `QueuePool limit ... timed out` 耗尽的东西。写锁是**不可重入**的：当一个公开
-  写委托给另一个（`verify_and_fix_task_consistency` →
+  `write()` 持有一把进程级 `asyncio.Lock`。内存 SQLite 的 `read()` 也持同一把锁，
+  避免结束读取时回滚共享连接上尚未提交的事务。文件 SQLite 与服务端数据库的读取独立运行。
+  锁**不可重入**，同一事务中的 helper 应复用调用方的 session。当一个公开写委托给另一个（`verify_and_fix_task_consistency` →
   `_verify_and_fix_blocked_tasks`）时，只有最内层的 session opener 取锁。
   **bind-time 动态表 DDL 同样在 `write()` 内执行**（
   `create_cur_session_tables(sessions)` 收 `DbSessions` 不收 engine）——DDL 与
@@ -257,7 +257,8 @@ schema 复用走模块级纯函数，不是复制粘贴：
   （`send_message.md` / `send_message_scheduled.md`），形态类自己选 key。
 - **capability 槽**：描述一个可选能力的槽，构造工具时传
   `t(desc_key, omit={"<slot>"})` 让它收敛为空串（`spawn_teammate` 的
-  `fork_usage`，gate 是 `fork_enabled()`；`update_task` 的
+  `fork_usage`，gate 是 `fork_enabled()`；`spawn_expert` 的
+  `spawn_expert_fork`，gate 是 `expert_fork_enabled()`；`update_task` 的
   `update_task_verify_gate` 与 `build_team` 的 `build_team_verify_gate`，gate 都是
   `dispatch_mode == "scheduled"`）。**omit 用的信号必须与塑造 schema
   的那个信号同源**——参数与讲这个参数的散文一起出现、一起消失。**omit 掉的槽不留痕迹**：渲染后
@@ -467,6 +468,8 @@ descs/<lang>/
 `test_tool_message.py` 断言，改常量必须同步改片段）、
 `create_task_edge_semantics`、`create_task_granularity`（两个 `create_task` 形态共用）、
 `fork_usage`（**capability 槽**，`spawn_teammate` 专用，gate `fork_enabled()`）、
+`spawn_expert_fork`（**capability 槽**，`spawn_expert` 专用，gate `expert_fork_enabled()`，
+同时暴露 `fork` / `fork_source`，登记时继承 Leader 的实时对话或空闲队友最近完成的 Turn，首次启动时注入）、
 `external_cli_usage`（**capability 槽**，`spawn_teammate` 专用，gate `external_cli_kinds()` 非空，F_127）、
 `builtin_model_param_rows` / `builtin_model_usage`（**capability 槽**，`spawn_teammate` 专用，
 gate `builtin_models_enabled()`，F_113；参数行紧跟在 `external_cli_usage` 片段末尾的参数表之后）、
@@ -549,3 +552,6 @@ gate `builtin_models_enabled()`，F_113；参数行紧跟在 `external_cli_usage
 
 所有团队工具 ID 用 `team.{name}` 格式（如 `team.send_message`、`team.create_task`）。加新工具
 时保持一致 —— 下游接线（rail、日志、UI 标签）会解析这个前缀。
+
+- `database/session_settings_dao.py`：宿主拥有的会话 JSON 设置，独立静态表 `team_session_settings`；
+  按 session_id 查询，initialize 只写缺失行，replace 做版本 CAS；不作为模型工具暴露（F_20261104_1721_session-execution-settings）。

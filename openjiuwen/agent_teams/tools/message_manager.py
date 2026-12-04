@@ -27,6 +27,40 @@ from openjiuwen.core.common.exception.errors import raise_error
 from openjiuwen.core.common.logging import team_logger
 
 
+def parse_approval_message(msg: TeamMessageBase) -> dict | None:
+    """Recognize control mail independently of its validity and sender."""
+    if msg.protocol != "json" or not msg.content or msg.broadcast:
+        return None
+    try:
+        data = json.loads(msg.content)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "tool_approval_result":
+        return None
+    return data
+
+
+def validate_approval_payload(data: dict) -> dict | None:
+    """Keep historical optional nulls compatible without coercing decisions."""
+    tool_call_id = data.get("tool_call_id")
+    if not isinstance(tool_call_id, str) or not tool_call_id.strip() or not isinstance(data.get("approved"), bool):
+        return None
+    feedback = data.get("feedback", "")
+    auto_confirm = data.get("auto_confirm", False)
+    if feedback is None:
+        feedback = ""
+    if auto_confirm is None:
+        auto_confirm = False
+    if not isinstance(feedback, str) or not isinstance(auto_confirm, bool):
+        return None
+    return {
+        "tool_call_id": tool_call_id,
+        "approved": data["approved"],
+        "feedback": feedback,
+        "auto_confirm": auto_confirm,
+    }
+
+
 class TeamMessageManager:
     """Team Message Manager
 
@@ -75,6 +109,10 @@ class TeamMessageManager:
             raise_error(StatusCode.AGENT_TEAM_STATE_INVALID, reason="Message ID belongs to different metadata")
         return True
 
+    async def host_managed_recipients(self, names: list[str]) -> set[str]:
+        """Identify direct recipients that require a public group mention instead."""
+        return await self.db.member.host_managed_members(self.team_name, names)
+
     async def send_message(
         self,
         content: str,
@@ -98,7 +136,15 @@ class TeamMessageManager:
                 params). Not reachable from the send_message tool — only the
                 framework (scheduler handoffs) sets it. See
                 ``message_template.py``.
+            message_id: Optional stable publication ID.
+
+        Returns:
+            The persisted message ID, or ``None`` if the recipient is host-managed
+            or persistence failed.
         """
+        if await self.host_managed_recipients([to_member_name]):
+            team_logger.warning("Direct message rejected for host-managed recipient %s", to_member_name)
+            return None
         sender = from_member_name or self.member_name
         supplied_id = message_id is not None
         message_id = message_id or str(uuid.uuid4())
@@ -159,6 +205,8 @@ class TeamMessageManager:
             content: Message content.
             from_member_name: Override sender ID. Defaults to
                 ``self.member_name``.
+            message_id: Optional stable publication ID.
+            protocol: Message format (``"plain"`` / ``"json"``).
         """
         sender = from_member_name or self.member_name
         supplied_id = message_id is not None
@@ -230,11 +278,16 @@ class TeamMessageManager:
             message_ids: Optional distinct publication IDs in recipient order.
 
         Returns:
-            The created message ids in recipient order, or an empty list when
-            there were no recipients or the batch write failed.
+            The persisted message IDs in recipient order, or an empty list
+            if the batch is empty, includes a host-managed recipient, or fails.
         """
         sender = from_member_name or self.member_name
         if not to_member_names:
+            return []
+
+        blocked = await self.host_managed_recipients(to_member_names)
+        if blocked:
+            team_logger.warning("Multicast rejected for host-managed recipients %s", sorted(blocked))
             return []
 
         if message_ids is not None and len(message_ids) != len(to_member_names):
